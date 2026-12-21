@@ -35,11 +35,12 @@ def origin_host(origin: str) -> str:
     return url.netloc
 
 
+def digest(scope: str, kind: str, value: str) -> str:
+    return hashlib.sha256(f"{scope}\0{kind}\0{value}".encode()).hexdigest()
+
+
 def metadata(event: Event, source: dict, user: str) -> dict:
     # Match the gateway's existing per-user namespace without transmitting raw IDs.
-    def digest(scope: str, kind: str, value: str) -> str:
-        return hashlib.sha256(f"{scope}\0{kind}\0{value}".encode()).hexdigest()
-
     session = digest(user, "session", source["session_id"])
     data = {"session": session, "kind": event.kind, "timestamp": event.timestamp}
     if event.prompt:

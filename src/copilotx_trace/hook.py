@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .store import Event, record
+from .sync import digest
 
 KINDS = {
     "SessionStart": "session.start",
@@ -57,7 +58,8 @@ def normalize(data: object) -> Event:
 
 
 def main() -> int:
-    if len(sys.argv) not in (2, 4) or not Path(sys.argv[1]).is_absolute():
+    local = len(sys.argv) == 6 and sys.argv[2] == "--local"
+    if (not local and len(sys.argv) not in (2, 4)) or not Path(sys.argv[1]).is_absolute():
         print("Expected an absolute trace directory.", file=sys.stderr)
         return 1
     try:
@@ -65,12 +67,54 @@ def main() -> int:
         if len(payload) > 4 * 1024 * 1024:
             raise ValueError("Oversized event")
         data = json.loads(payload)
-        event = normalize(data)
+        alias = role = task = session_key = agent_key = None
+        if local:
+            alias, roles, owner = sys.argv[3:]
+        if local and isinstance(data, dict) and data.get("hook_event_name") == "PostToolUse":
+            if data.get("tool_name") != "Agent":
+                return 0
+            result = data.get("tool_response")
+            inputs = data.get("tool_input")
+            aid = result.get("agentId") if isinstance(result, dict) else None
+            if not aid:
+                print("Trace: dispatch has no agentId; attribution skipped.", file=sys.stderr)
+                return 1
+            session = identifier("claude-code", data.get("session_id"))
+            event = Event(
+                datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                "claude-code",
+                session,
+                "agent.dispatch",
+                None,
+                identifier(session + ":agent", aid),
+                None,
+                None,
+            )
+            name = inputs.get("name") if isinstance(inputs, dict) else None
+            if isinstance(name, str):
+                prefix, _, number = name.rpartition("-")
+                if prefix and prefix in roles.split(",") and re.fullmatch("[0-9]{1,32}", number):
+                    role, task = prefix, number
+        else:
+            event = normalize(data)
+            aid = data.get("agent_id")
+        if local and owner:
+            session_key = digest(owner, "session", data["session_id"])
+            if event.agent:
+                agent_key = digest(session_key, "agent", aid)
     except (TypeError, ValueError, RecursionError):
         print("CopilotX Trace: invalid or oversized Claude event.", file=sys.stderr)
         return 1
     try:
-        record(Path(sys.argv[1]), event)
+        record(
+            Path(sys.argv[1]),
+            event,
+            project=alias,
+            role=role,
+            task=task,
+            session_key=session_key,
+            agent_key=agent_key,
+        )
     except (OSError, sqlite3.Error) as exc:
         print(f"CopilotX Trace: local write failed ({type(exc).__name__}).", file=sys.stderr)
         return 1

@@ -85,6 +85,35 @@ With the current CopilotX gateway sources installed in **the same environment**,
 `copilotx trace` exposes the same commands. The gateway does not depend on
 Trace. This version does not estimate tokens, name sessions with AI or archive prompts.
 
+## Local role attribution (0.4 development preview, not on PyPI)
+
+Install the development checkout in a separate environment. In a **test**
+project, configure literal permitted roles. Disable a previous managed
+configuration first. Do not combine this mode with HTTPS sync.
+
+```powershell
+copilotx-trace init --project --name Demo --roles reader,reviewer --local-owner admin
+copilotx-trace doctor
+claude
+copilotx-trace agents --project
+copilotx-trace agents --project --json
+```
+
+Quote the comma-separated role list if needed by your shell. An extra
+`PostToolUse` hook matches only `Agent`. When the input name is exactly
+`<allowed-role>-<digits>` it joins the returned `agentId` to start and stop
+events, independently of arrival order. Only the role and a keyed, project-local
+task digest are stored, not the name or number. The random key lives in the
+private SQLite database; treat that file as sensitive. Task aliases are stable
+within that database, not across devices. Missing or conflicting IDs are not
+inferred from event order. No duration is assigned to incomplete pairs.
+A missing stop may also mean an agent is still active.
+
+`--local-owner` is optional. It computes additional user-scoped digests for
+matching a **co-located** development gateway. It is not an authentication
+credential and does not send events. Without it, CLI diagnostics still work.
+Project aliases and allowed roles are visible in local configuration.
+
 ## Optional gateway sync
 
 Install `python -m pip install "copilotx-trace[server]"` in the gateway's Python environment,

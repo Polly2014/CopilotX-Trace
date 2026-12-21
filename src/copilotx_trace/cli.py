@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -32,14 +33,27 @@ def local_errors() -> Iterator[None]:
         raise typer.Exit(1) from exc
 
 
-def settings(home: Path, origin: str = "", user: str = "") -> dict:
+def settings(
+    home: Path,
+    origin: str = "",
+    user: str = "",
+    *,
+    name: str = "",
+    roles: str = "",
+    owner: str = "",
+) -> dict:
     command = {
         "type": "command",
         "command": sys.executable,
         "args": ["-I", "-m", "copilotx_trace.hook", str(home), *([origin, user] if origin else [])],
         "timeout": 5,
     }
-    return {"hooks": {name: [{"hooks": [command]}] for name in KINDS}}
+    if name:
+        command["args"].extend(["--local", name, roles, owner])
+    hooks = {kind: [{"hooks": [command]}] for kind in KINDS}
+    if roles:
+        hooks["PostToolUse"] = [{"matcher": "^Agent$", "hooks": [command]}]
+    return {"hooks": hooks}
 
 
 @app.command()
@@ -47,10 +61,22 @@ def init(
     project: bool = typer.Option(False, "--project", help="Configure Claude in this directory."),
     origin: str = typer.Option("", "--sync-origin", help="Opt in to same-origin HTTPS sync."),
     user: str = typer.Option("", "--user", help="Gateway user ID for scoped digests."),
+    name: str = typer.Option("", "--name", help="Local project alias."),
+    roles: str = typer.Option("", "--roles", help="Allowed role prefixes, separated by commas."),
+    owner: str = typer.Option("", "--local-owner", help="Local gateway user for digest matching."),
 ) -> None:
     """Create a standalone --settings file, or merge local settings with --project."""
     if bool(origin) != bool(user.strip()):
         raise typer.BadParameter("Supply --sync-origin and --user together.")
+    if name or roles or owner:
+        if not project or origin or not re.fullmatch(r"[\w.-]{1,64}", name):
+            raise typer.BadParameter("Use --project --name ALIAS without remote sync.")
+        if roles and not all(
+            re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,39}", r) for r in roles.split(",")
+        ):
+            raise typer.BadParameter("Use comma-separated role names without spaces.")
+        if owner and not re.fullmatch(r"[\w.@-]{1,128}", owner):
+            raise typer.BadParameter("Invalid local owner.")
     if origin:
         try:
             origin_host(origin)
@@ -62,7 +88,9 @@ def init(
         with store.database(home):
             pass
         if target:
-            backup = target.enable(settings(home, origin, user))
+            backup = target.enable(
+                settings(home, origin, user, name=name, roles=roles, owner=owner)
+            )
             if backup:
                 typer.echo(f"Backup: {backup}")
             typer.echo(f"Project settings: {target.path}")
@@ -93,10 +121,34 @@ def status(project: bool = typer.Option(False, "--project")) -> None:
     typer.echo("Database: " + ("present" if (home / "trace.db").is_file() else "missing"))
     typer.echo("Hook settings: " + (str(path) if path.is_file() else "not initialized"))
     if target:
-        typer.echo(f"Project hooks: {target.status()} ({len(target.found)}/{len(KINDS)})")
+        expected = len(target.state.get("groups", KINDS))
+        typer.echo(f"Project hooks: {target.status()} ({len(target.found)}/{expected})")
         if target.status() == "enabled":
             args = target.found["SessionStart"]["hooks"][0]["args"]
-            typer.echo("Mode: HTTPS sync" if len(args) > 4 else "Mode: local metadata only")
+            typer.echo("Mode: HTTPS sync" if len(args) == 6 else "Mode: local metadata only")
+            if len(args) == 8:
+                typer.echo(f"Project: {args[5]}")
+
+
+@app.command()
+def agents(
+    project: bool = typer.Option(False, "--project"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Report local agent lifecycle coverage and role/task attribution."""
+    with local_errors():
+        rows = store.agents(project_home() if project else store.trace_home())
+    if not as_json:
+        started = sum(bool(x["starts"]) for x in rows)
+        paired = sum(x["state"] == "paired" for x in rows)
+        typer.echo(
+            f"Paired: {paired}/{started} started IDs | Incomplete or ambiguous: {len(rows) - paired}"
+        )
+        rows = [
+            {k: v for k, v in x.items() if k in ("agent", "role", "task", "state", "seconds")}
+            for x in rows
+        ]
+    display(rows, as_json)
 
 
 @app.command()

@@ -11,9 +11,51 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from .hook import KINDS
+from .store import lifecycle
 from .sync import AGENT_TYPES
 
 DIGEST = r"^[a-f0-9]{64}$"
+
+
+class LocalProjects:
+    """Read opt-in local project DBs on the same host, never via the upload endpoint."""
+
+    def __init__(self, paths: list[Path]):
+        self.paths = paths
+
+    def enrich(self, rows: list[dict]) -> None:
+        sessions: dict[str, set[str]] = {}
+        agents: dict[tuple, list] = {}
+        for path in self.paths:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                for session, project in db.execute(
+                    "SELECT DISTINCT session_key, project FROM attribution WHERE session_key IS NOT NULL"
+                ):
+                    sessions.setdefault(session, set()).add(project)
+                for item in lifecycle(db):
+                    if item["session_key"] and item["agent_key"]:
+                        key = item["session_key"], item["agent_key"]
+                        agents.setdefault(key, []).append(item)
+        for row in rows:
+            session = row["session_id"]
+            aliases = sessions.get(session, set())
+            if len(aliases) != 1:
+                continue
+            row["project"] = next(iter(aliases))
+            matches = agents.get((session, row.get("agent_id")), [])
+            if len(matches) != 1:
+                continue
+            agent = matches[0]
+            row.update(role=agent["role"], task=agent["task"], lifecycle_state=agent["state"])
+            if agent["agent_type"] in AGENT_TYPES:
+                row["agent_type"] = agent["agent_type"]
+            if agent["state"] == "paired":
+                row.update(agent_started=agent["started"], agent_stopped=agent["stopped"])
+            else:
+                row.pop("agent_started", None)
+                row.pop("agent_stopped", None)
 
 
 class Metadata(BaseModel):

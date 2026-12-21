@@ -115,3 +115,57 @@ def test_drift_and_unmanaged_hooks_are_not_overwritten(project):
     project.rename(project.with_name("settings.json"))
     assert runner.invoke(app, ["init", "--project"]).exit_code == 1
     assert not project.exists()
+
+
+def test_local_roles_join_dispatch_out_of_order_and_keep_private_fields_out(project):
+    opts = ("--name", "Example", "--roles", "probe,review-bot", "--local-owner", "demo")
+    run("init", *opts)
+    hooks = json.loads(project.read_bytes())["hooks"]
+    assert hooks["PostToolUse"][0]["matcher"] == "^Agent$"
+    assert "6/6" in run("status")
+
+    def emit(kind, sid, aid, name="probe-123456789"):
+        action = hooks[kind][0]["hooks"][0]
+        event = {"hook_event_name": kind, "session_id": sid, "agent_type": "Explore"}
+        if kind == "PostToolUse":
+            event.update(
+                tool_name="Agent",
+                tool_input={"name": name, "prompt": "SECRET_PAYLOAD"},
+                tool_response={"agentId": aid, "content": "SECRET_RESULT"},
+            )
+        else:
+            event["agent_id"] = aid
+        subprocess.run(
+            [action["command"], *action["args"]], input=json.dumps(event).encode(), check=True
+        )
+
+    emit("SubagentStart", "one", "child")
+    emit("SubagentStop", "one", "child")
+    emit("PostToolUse", "one", "child")
+    emit("PostToolUse", "two", "child", "review-bot-123456789")
+    emit("SubagentStart", "two", "child")
+    emit("PostToolUse", "two", "other", "private-role-123456789")
+    unknown, missing, paired = json.loads(run("agents", "--json"))
+    assert paired["role"] == "probe" and paired["state"] == "paired"
+    assert missing["role"] == "review-bot" and missing["seconds"] is None
+    assert missing["state"] == "missing_stop" and missing["task"] == paired["task"]
+    assert unknown["task"] is None and unknown["role"] is None
+    assert paired["agent"] != missing["agent"]
+    raw = (project_home() / "trace.db").read_bytes()
+    for value in (b"123456789", b"SECRET_", b"private-role"):
+        assert value not in raw
+    emit("PostToolUse", "one", "child", "probe-98765")
+    conflict = json.loads(run("agents", "--json"))[0]
+    assert conflict["state"] == "conflict" and conflict["task"] is None
+    run("uninstall")
+    assert not project.exists()
+
+
+def test_roles_refuse_remote_sync_and_invalid_rules(project):
+    for args in (
+        ["--roles", "probe"],
+        ["--name", "Example", "--roles", "*"],
+        ["--name", "Example", "--sync-origin", "https://example.org", "--user", "owner"],
+    ):
+        assert runner.invoke(app, ["init", "--project", *args]).exit_code != 0
+    assert not project.exists()

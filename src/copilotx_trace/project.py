@@ -61,7 +61,7 @@ def _trace_commands(config: dict) -> dict:
     if not isinstance(hooks, dict) or not isinstance(config.get("env", {}), dict):
         raise ProjectError("Expected hooks and env to be JSON objects.")
     found = {}
-    for kind in KINDS:
+    for kind in (*KINDS, "PostToolUse"):
         groups = hooks.get(kind, [])
         if not isinstance(groups, list):
             raise ProjectError(f"Expected an array of {kind} hooks.")
@@ -125,7 +125,7 @@ class Project:
             return "unmanaged hooks" if self.found else "not initialized"
         if self.state.get("disabled"):
             return "conflict" if self.found else "disabled"
-        if self.found != self.state.get("groups") or len(self.found) != len(KINDS):
+        if self.found != self.state.get("groups") or not KINDS.keys() <= self.found.keys():
             return "configuration changed"
         return "enabled"
 
