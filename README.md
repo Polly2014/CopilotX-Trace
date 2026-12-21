@@ -13,7 +13,56 @@ so a user-site-only installation is not sufficient.
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install copilotx-trace
+python -m pip install --upgrade copilotx-trace
+```
+
+### Project mode (0.3.1)
+
+Run from the **project root** in a trusted workspace, not your home directory.
+Keep the virtual environment available after setup. An interpreter installed
+outside the project also works.
+
+```powershell
+copilotx-trace init --project
+copilotx-trace doctor
+claude
+```
+
+`init --project` registers five command hooks and sets
+`CLAUDE_CODE_GATEWAY_HINT_HEADERS=1` in `.claude/settings.local.json` in
+the current directory only. This also lets supported Claude Code versions send
+correlation headers with normal model calls. No Trace uploads by default.
+Check that this machine-specific file is ignored by Git. Do not load the
+standalone settings file at the same time. Restart Claude Code after changes.
+
+```powershell
+copilotx-trace status --project
+copilotx-trace sessions --project
+$latest = copilotx-trace sessions --project --json | ConvertFrom-Json
+copilotx-trace events --project $latest[0].session
+copilotx-trace disable --project
+copilotx-trace init --project
+copilotx-trace uninstall --project
+```
+
+Project mode uses a separate directory per resolved working directory under
+`COPILOTX_TRACE_HOME/projects` (default `~/.copilotx-trace/projects`).
+Keep this location private and outside the repository: backups of existing
+settings are byte-for-byte copies and may contain secrets. Keep the same home
+and project path for management commands. `disable` removes managed hooks
+and restores the previous hint value unless subsequently edited. `uninstall`
+also removes installation state; both keep events, backups and unrelated edits.
+Manually edited Trace hooks and conflicting settings are not overwritten.
+`doctor` checks the installation locally, not whether Claude trusts the
+project, runs the hooks, or can reach a remote server.
+
+Optional sync requires explicit `--sync-origin` and `--user` on `init --project`.
+Disable first to change modes. Re-running `init --project` without sync
+options after disabling starts in local mode.
+
+### Standalone mode
+
+```powershell
 $settings = copilotx-trace init
 copilotx-trace status
 claude --settings "$settings"
