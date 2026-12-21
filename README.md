@@ -7,14 +7,13 @@ restricted event summary to a self-hosted CopilotX instance.
 
 ## Quick start (PowerShell, Python 3.10+)
 
-Use a virtual environment. Install from this repository, not from PyPI.
+Use a virtual environment. The hook uses its isolated Python interpreter,
+so a user-site-only installation is not sufficient.
 
 ```powershell
-git clone https://github.com/Polly2014/CopilotX-Trace.git
-Set-Location CopilotX-Trace
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install .
+python -m pip install copilotx-trace
 $settings = copilotx-trace init
 copilotx-trace status
 claude --settings "$settings"
@@ -39,7 +38,7 @@ Trace. This version does not estimate tokens, name sessions with AI or archive p
 
 ## Optional gateway sync
 
-Install `python -m pip install ".[server]"` in the gateway's Python environment,
+Install `python -m pip install "copilotx-trace[server]"` in the gateway's Python environment,
 enable normal CopilotX authentication, set `COPILOTX_TRACE_ENABLED=1` and restart
 the updated gateway. Leave the flag unset for gateway-only operation.
 
@@ -67,6 +66,17 @@ Trace. Normal inference requests are independent. Only sessions with a
 matching gateway request appear on the dashboard. Clearing all metrics in
 the integrated dashboard clears server lifecycle events too, not local copies.
 
+### What's in 0.3.0
+
+With a compatible CopilotX console, the session owner can set or clear a
+manual title (up to 80 characters). Treat titles as visible to dashboard
+administrators. Titles are entered in the console and stored in the collector
+database; the client does not extract them from prompts, paths or transcripts.
+Without a title the console uses model and agent metadata. No AI naming call
+is made. The integrated console also compares agent usage and overlays
+recorded lifecycle intervals on model request bars. These visualizations need
+the gateway; the standalone package provides hooks and local CLI queries.
+
 ## Data boundary
 
 Claude Code command hooks receive JSON on stdin. `SessionStart`,
@@ -91,6 +101,8 @@ with `args` and the client's policy.
 ## Development
 
 ```powershell
+git clone https://github.com/Polly2014/CopilotX-Trace.git
+Set-Location CopilotX-Trace
 python -m pip install -e ".[test]"
 python -m pytest -q
 ```

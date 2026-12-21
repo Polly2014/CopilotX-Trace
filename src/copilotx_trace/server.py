@@ -43,6 +43,29 @@ class Collector:
                    ON lifecycle(owner, session, timestamp, kind, IFNULL(prompt,''))
                    WHERE agent IS NULL"""
             )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS session_titles (
+                    owner TEXT NOT NULL, session TEXT NOT NULL, title TEXT NOT NULL,
+                    PRIMARY KEY (owner, session)
+                )"""
+            )
+
+    def rename(self, owner: str, session: str, title: str) -> None:
+        """The host must verify session ownership before calling this method."""
+        title = title.strip()
+        if len(title) > 80 or not title.isprintable():
+            raise ValueError("Invalid title")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if title:
+                db.execute(
+                    """INSERT INTO session_titles VALUES (?, ?, ?)
+                       ON CONFLICT(owner, session) DO UPDATE SET title=excluded.title""",
+                    (owner, session, title),
+                )
+            else:
+                db.execute(
+                    "DELETE FROM session_titles WHERE owner=? AND session=?", (owner, session)
+                )
 
     def insert(self, owner: str, event: Metadata) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -78,16 +101,21 @@ class Collector:
                         if label != "custom" or "agent_type" not in item:
                             item["agent_type"] = label
                         item["agent_started" if kind == "agent.start" else "agent_stopped"] = stamp
-                if not count:
-                    continue
+                title = db.execute(
+                    "SELECT title FROM session_titles WHERE owner=? AND session=?", (owner, session)
+                ).fetchone()
                 for row in rows:
                     if row["user_id"] == owner and row["session_id"] == session:
-                        row["trace_events"] = count
+                        if title:
+                            row["title"] = title[0]
+                        if count:
+                            row["trace_events"] = count
                         row.update(agents.get(row.get("agent_id"), {}))
 
     def clear(self) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM lifecycle")
+            db.execute("DELETE FROM session_titles")
 
     def router(self) -> APIRouter:
         router = APIRouter()

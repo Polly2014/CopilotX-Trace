@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "copilotx-trace"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local metadata-only tracing for agent sessions and subagents"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["typer>=0.15,<1"]
+dependencies = ["typer>=0.15,<1", "rich>=13.9"]
 
 [project.scripts]
 copilotx-trace = "copilotx_trace.cli:app"

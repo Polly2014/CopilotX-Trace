@@ -87,3 +87,23 @@ def test_collector_owner_boundary_validation_and_deduplication(tmp_path):
     cleared = dict(query, user_id="alice")
     collector.enrich([cleared])
     assert "trace_events" not in cleared
+
+
+def test_titles_work_without_hooks_and_stay_owner_scoped(tmp_path):
+    collector = Collector(tmp_path / "trace.db")
+    sid = "a" * 64
+
+    def titles():
+        rows = [{"user_id": owner, "session_id": sid} for owner in ("alice", "bob")]
+        collector.enrich(rows)
+        return [row.get("title") for row in rows]
+
+    collector.rename("alice", sid, "  A project  ")
+    assert titles() == ["A project", None]
+    collector.rename("alice", sid, "   ")
+    assert titles() == [None, None]
+    with pytest.raises(ValueError):
+        collector.rename("alice", sid, "a" * 81)
+    collector.rename("bob", sid, "Session")
+    collector.clear()
+    assert titles() == [None, None]
