@@ -15,6 +15,7 @@ from rich.table import Table
 
 from . import store
 from .hook import KINDS
+from .sync import origin_host
 
 app = typer.Typer(help="Inspect local agent metadata.", no_args_is_help=True)
 
@@ -28,25 +29,35 @@ def local_errors() -> Iterator[None]:
         raise typer.Exit(1) from exc
 
 
-def settings(home: Path) -> dict:
+def settings(home: Path, origin: str = "", user: str = "") -> dict:
     command = {
         "type": "command",
         "command": sys.executable,
-        "args": ["-I", "-m", "copilotx_trace.hook", str(home)],
+        "args": ["-I", "-m", "copilotx_trace.hook", str(home), *([origin, user] if origin else [])],
         "timeout": 5,
     }
     return {"hooks": {name: [{"hooks": [command]}] for name in KINDS}}
 
 
 @app.command()
-def init() -> None:
+def init(
+    origin: str = typer.Option("", "--sync-origin", help="Opt in to same-origin HTTPS sync."),
+    user: str = typer.Option("", "--user", help="Gateway user ID for scoped digests."),
+) -> None:
     """Create a standalone --settings file; never edit Claude's personal settings."""
+    if bool(origin) != bool(user.strip()):
+        raise typer.BadParameter("Supply --sync-origin and --user together.")
+    if origin:
+        try:
+            origin_host(origin)
+        except ValueError as exc:
+            raise typer.BadParameter("Expected an HTTPS origin without a path.") from exc
     home = store.trace_home()
     path = home / "claude-hooks.json"
     with local_errors():
         with store.database(home):
             pass
-        content = json.dumps(settings(home), ensure_ascii=False, indent=2) + "\n"
+        content = json.dumps(settings(home, origin, user), ensure_ascii=False, indent=2) + "\n"
         if path.exists():
             if path.read_text(encoding="utf-8") != content:
                 typer.echo(f"Refusing to overwrite different settings: {path}", err=True)

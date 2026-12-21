@@ -2,7 +2,8 @@
 
 Local, metadata-only tracing for Claude Code. Runs independently of
 [CopilotX](https://github.com/Polly2014/CopilotX). No server, model proxy or
-network connection is required by the collector.
+network connection is required by default. Optional HTTPS sync sends a
+restricted event summary to a self-hosted CopilotX instance.
 
 ## Quick start (PowerShell, Python 3.10+)
 
@@ -34,8 +35,37 @@ copilotx-trace events $recent[0].session --limit 50
 
 With the current CopilotX gateway sources installed in **the same environment**,
 `copilotx trace` exposes the same commands. The gateway does not depend on
-Trace. This version does not sync to the gateway, estimate tokens, name sessions
-with AI or archive prompts.
+Trace. This version does not estimate tokens, name sessions with AI or archive prompts.
+
+## Optional gateway sync
+
+Install `python -m pip install ".[server]"` in the gateway's Python environment,
+enable normal CopilotX authentication, set `COPILOTX_TRACE_ENABLED=1` and restart
+the updated gateway. Leave the flag unset for gateway-only operation.
+
+On the client, use a new private directory and substitute your **existing**
+gateway origin and exact dashboard user ID:
+
+```powershell
+$env:COPILOTX_TRACE_HOME = Join-Path $HOME ".copilotx-trace\gateway"
+$settings = copilotx-trace init --sync-origin https://gateway.example.org --user example
+claude --settings "$settings"
+```
+
+The hook requires `ANTHROPIC_AUTH_TOKEN` and an `ANTHROPIC_BASE_URL` on the
+same HTTPS origin. The gateway token is only sent as an authorization header,
+never written into the generated file. Redirects are not followed. Existing
+local-only settings stay local. The value of `--user` selects a digest namespace;
+only the authenticated server identity determines access.
+
+Sync is best effort after the local write, with no background replay. A failed
+upload reports a non-blocking hook error. The receiver stores event kind,
+timestamp, user-scoped ID digests and allowlisted agent types (`custom` for
+unrecognized names) in a separate `trace.db` under the gateway data directory.
+No prompt content, custom labels, paths, transcripts or titles are sent by
+Trace. Normal inference requests are independent. Only sessions with a
+matching gateway request appear on the dashboard. Clearing all metrics in
+the integrated dashboard clears server lifecycle events too, not local copies.
 
 ## Data boundary
 
@@ -51,7 +81,7 @@ files. `submissions` counts `UserPromptSubmit` events, not necessarily human
 messages: Claude Code can submit follow-up notifications. Counts represent
 received events, not guaranteed task completion.
 
-`trace.db` and `claude-hooks.json` live under `~/.copilotx-trace` by default.
+Local `trace.db` and `claude-hooks.json` live under `~/.copilotx-trace` by default.
 Use a private directory: SQLite is not encrypted. Events persist until you
 delete the database with the hooks stopped. Invalid inputs and payloads over
 4 MiB produce a non-blocking hook error without echoing input. Hook support

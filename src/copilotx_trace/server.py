@@ -1,0 +1,119 @@
+"""Optional collector mounted behind CopilotX authentication."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from fastapi import APIRouter, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+
+from .hook import KINDS
+from .sync import AGENT_TYPES
+
+DIGEST = r"^[a-f0-9]{64}$"
+
+
+class Metadata(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    timestamp: AwareDatetime
+    kind: str
+    session: str = Field(pattern=DIGEST)
+    prompt: str | None = Field(None, pattern=DIGEST)
+    agent: str | None = Field(None, pattern=DIGEST)
+    parent: str | None = Field(None, pattern=DIGEST)
+    agent_type: str | None = None
+
+
+class Collector:
+    def __init__(self, path: Path):
+        self.path = path
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS lifecycle (
+                    owner TEXT NOT NULL, session TEXT NOT NULL, timestamp TEXT NOT NULL,
+                    kind TEXT NOT NULL, prompt TEXT, agent TEXT, parent TEXT, agent_type TEXT,
+                    PRIMARY KEY (owner, session, timestamp, kind, agent)
+                )"""
+            )
+            db.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS lifecycle_session_events
+                   ON lifecycle(owner, session, timestamp, kind, IFNULL(prompt,''))
+                   WHERE agent IS NULL"""
+            )
+
+    def insert(self, owner: str, event: Metadata) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                """INSERT INTO lifecycle(owner, session, timestamp, kind, prompt, agent, parent, agent_type)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                (
+                    owner,
+                    event.session,
+                    event.timestamp.isoformat(),
+                    event.kind,
+                    event.prompt,
+                    event.agent,
+                    event.parent,
+                    event.agent_type,
+                ),
+            )
+
+    def enrich(self, rows: list[dict]) -> None:
+        """Only join sessions already authorized and paged by the gateway."""
+        with closing(sqlite3.connect(self.path)) as db:
+            for owner, session in {(r["user_id"], r["session_id"]) for r in rows}:
+                agents = {}
+                count = 0
+                for kind, agent, label, stamp in db.execute(
+                    """SELECT kind, agent, agent_type, timestamp FROM lifecycle
+                       WHERE owner=? AND session=? ORDER BY timestamp""",
+                    (owner, session),
+                ):
+                    count += 1
+                    if agent:
+                        item = agents.setdefault(agent, {})
+                        if label != "custom" or "agent_type" not in item:
+                            item["agent_type"] = label
+                        item["agent_started" if kind == "agent.start" else "agent_stopped"] = stamp
+                if not count:
+                    continue
+                for row in rows:
+                    if row["user_id"] == owner and row["session_id"] == session:
+                        row["trace_events"] = count
+                        row.update(agents.get(row.get("agent_id"), {}))
+
+    def clear(self) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM lifecycle")
+
+    def router(self) -> APIRouter:
+        router = APIRouter()
+
+        @router.post("/trace/v1/events", status_code=204)
+        async def ingest(request: Request) -> Response:
+            owner = getattr(request.state, "user_id", None)
+            if not owner or getattr(request.state, "user_role", None) not in ("admin", "user"):
+                return Response(status_code=403)
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 2048:
+                    return Response(status_code=413)
+                raw.extend(chunk)
+            try:
+                event = Metadata.model_validate_json(raw)
+            except ValidationError:
+                return Response(status_code=422)
+            if event.kind not in KINDS.values():
+                return Response(status_code=422)
+            if event.kind.startswith("agent."):
+                if not event.agent or event.agent_type not in AGENT_TYPES:
+                    return Response(status_code=422)
+            elif any(v is not None for v in (event.agent, event.parent, event.agent_type)):
+                return Response(status_code=422)
+            await run_in_threadpool(self.insert, owner, event)
+            return Response(status_code=204)
+
+        return router

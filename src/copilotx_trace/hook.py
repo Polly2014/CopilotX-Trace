@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import sqlite3
@@ -56,14 +57,15 @@ def normalize(data: object) -> Event:
 
 
 def main() -> int:
-    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_absolute():
+    if len(sys.argv) not in (2, 4) or not Path(sys.argv[1]).is_absolute():
         print("Expected an absolute trace directory.", file=sys.stderr)
         return 1
     try:
         payload = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
         if len(payload) > 4 * 1024 * 1024:
             raise ValueError("Oversized event")
-        event = normalize(json.loads(payload))
+        data = json.loads(payload)
+        event = normalize(data)
     except (TypeError, ValueError, RecursionError):
         print("CopilotX Trace: invalid or oversized Claude event.", file=sys.stderr)
         return 1
@@ -72,6 +74,17 @@ def main() -> int:
     except (OSError, sqlite3.Error) as exc:
         print(f"CopilotX Trace: local write failed ({type(exc).__name__}).", file=sys.stderr)
         return 1
+    if len(sys.argv) == 4:
+        from .sync import metadata, upload
+
+        try:
+            upload(sys.argv[2], metadata(event, data, sys.argv[3]))
+        except (ValueError, OSError, http.client.HTTPException) as exc:
+            print(
+                f"CopilotX Trace: saved locally; sync failed ({type(exc).__name__}).",
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 
