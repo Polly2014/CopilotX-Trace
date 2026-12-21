@@ -1,0 +1,114 @@
+"""Standalone CLI, also exposed by the optional CopilotX integration."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from . import store
+from .hook import KINDS
+
+app = typer.Typer(help="Inspect local agent metadata.", no_args_is_help=True)
+
+
+@contextmanager
+def local_errors() -> Iterator[None]:
+    try:
+        yield
+    except (OSError, sqlite3.Error) as exc:
+        typer.echo(f"Trace storage error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+def settings(home: Path) -> dict:
+    command = {
+        "type": "command",
+        "command": sys.executable,
+        "args": ["-I", "-m", "copilotx_trace.hook", str(home)],
+        "timeout": 5,
+    }
+    return {"hooks": {name: [{"hooks": [command]}] for name in KINDS}}
+
+
+@app.command()
+def init() -> None:
+    """Create a standalone --settings file; never edit Claude's personal settings."""
+    home = store.trace_home()
+    path = home / "claude-hooks.json"
+    with local_errors():
+        with store.database(home):
+            pass
+        content = json.dumps(settings(home), ensure_ascii=False, indent=2) + "\n"
+        if path.exists():
+            if path.read_text(encoding="utf-8") != content:
+                typer.echo(f"Refusing to overwrite different settings: {path}", err=True)
+                raise typer.Exit(1)
+        else:
+            with path.open("x", encoding="utf-8") as file:
+                file.write(content)
+    typer.echo(str(path))
+
+
+@app.command()
+def status() -> None:
+    """Show local storage and hook configuration, without creating files."""
+    home = store.trace_home()
+    path = home / "claude-hooks.json"
+    typer.echo(f"Trace directory: {home}")
+    typer.echo("Database: " + ("present" if (home / "trace.db").is_file() else "missing"))
+    typer.echo("Hook settings: " + (str(path) if path.is_file() else "not initialized"))
+
+
+def display(rows: list[dict], as_json: bool) -> None:
+    if as_json:
+        typer.echo(json.dumps(rows, ensure_ascii=False))
+    elif rows:
+        labels = {"last_event": "Last (UTC)", "timestamp": "Time (UTC)", "submissions": "Submits"}
+        table = Table(padding=(0, 1))
+        keys = [key for key in rows[0] if key != "framework"]
+        for key in keys:
+            table.add_column(
+                labels.get(key, key.replace("_", " ").title()), no_wrap=key == "session"
+            )
+        for row in rows:
+            cells = []
+            for key in keys:
+                value = row[key]
+                if key in ("timestamp", "last_event"):
+                    value = value[5:19].replace("T", " ")
+                elif key in ("prompt", "agent", "parent") and value:
+                    value = value[:8]
+                cells.append(str(value) if value is not None else "-")
+            table.add_row(*cells)
+        Console(markup=False, highlight=False).print(table)
+    else:
+        typer.echo("No matching events.")
+
+
+@app.command()
+def sessions(
+    limit: int = typer.Option(20, min=1, max=500),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """List recent sessions, submission events and distinct subagents."""
+    with local_errors():
+        display(store.sessions(store.trace_home(), limit), as_json)
+
+
+@app.command()
+def events(
+    session: str,
+    limit: int = typer.Option(100, min=1, max=1000),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """List the latest events in chronological order for a local session digest."""
+    with local_errors():
+        display(store.events(store.trace_home(), session, limit), as_json)

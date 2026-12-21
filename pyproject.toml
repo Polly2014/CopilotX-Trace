@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "copilotx-trace"
+version = "0.1.0"
+description = "Local metadata-only tracing for agent sessions and subagents"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["typer>=0.15,<1"]
+
+[project.scripts]
+copilotx-trace = "copilotx_trace.cli:app"
+
+[project.urls]
+Repository = "https://github.com/Polly2014/CopilotX-Trace"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
